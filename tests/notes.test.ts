@@ -8,6 +8,7 @@ import {
   getRepo,
   getTree,
   listRepos,
+  listTrash,
   moveNode,
   renameNode,
   renameRepo,
@@ -308,6 +309,56 @@ describe("apagar e desfazer", () => {
     val(await deleteNode(u, f));
     expect(await deleteNode(u, f)).toEqual({ ok: false, error: "not_found" });
     expect(await restoreNode(u, "11111111-1111-4111-8111-111111111111")).toEqual({ ok: false, error: "not_found" });
+  });
+});
+
+describe("lixeira", () => {
+  it("lista repositórios apagados e a raiz de cada exclusão, com caminho e contagem", async () => {
+    const u = await createTestUser("lixeira");
+    const repo = val(await createRepo(u, "R"));
+    const folder = val(await createNode(u, repo, null, "folder", "P"));
+    const sub = val(await createNode(u, repo, folder, "folder", "S"));
+    val(await createNode(u, repo, sub, "file", "a.nota"));
+    val(await createNode(u, repo, sub, "file", "b.js"));
+    const solo = val(await createNode(u, repo, folder, "file", "solo.md"));
+    val(await deleteNode(u, solo));
+    await new Promise((r) => setTimeout(r, 5));
+    val(await deleteNode(u, sub));
+
+    const gone = val(await createRepo(u, "Velho"));
+    val(await createNode(u, gone, null, "file", "x.nota"));
+    val(await deleteNode(u, val(await createNode(u, gone, null, "file", "dentro.nota"))));
+    val(await deleteRepo(u, gone));
+
+    const t = await listTrash(u);
+    expect(t.repos).toMatchObject([{ id: gone, name: "Velho", files: 1 }]);
+    // só as raízes (S e solo.md), a mais recente primeiro; nada do repositório apagado aparece à parte
+    expect(t.nodes).toMatchObject([
+      { id: sub, kind: "folder", name: "S", repoName: "R", path: ["P"], files: 2 },
+      { id: solo, kind: "file", name: "solo.md", path: ["P"], files: 1 },
+    ]);
+
+    val(await restoreNode(u, sub));
+    val(await restoreRepo(u, gone));
+    expect((await listTrash(u)).repos).toEqual([]);
+    // com "Velho" de volta, o que tinha sido apagado DENTRO dele antes passa a aparecer
+    expect((await listTrash(u)).nodes.map((n) => n.name).sort()).toEqual(["dentro.nota", "solo.md"]);
+  });
+
+  it("não mostra a lixeira de outra conta", async () => {
+    const u = await createTestUser("lixo-a");
+    const repo = val(await createRepo(u, "R"));
+    val(await deleteNode(u, val(await createNode(u, repo, null, "file", "a.nota"))));
+    val(await deleteRepo(u, repo));
+    expect(await listTrash(B)).toEqual({ repos: [], nodes: [] });
+  });
+
+  it("restaurar repositório respeita o limite de repositórios", async () => {
+    const u = await createTestUser("lixo-lim");
+    const first = val(await createRepo(u, "primeiro"));
+    val(await deleteRepo(u, first));
+    for (let i = 0; i < MAX_REPOS; i++) val(await createRepo(u, `repo ${i}`));
+    expect(await restoreRepo(u, first)).toEqual({ ok: false, error: "limit" });
   });
 });
 

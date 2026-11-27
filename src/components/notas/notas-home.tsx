@@ -2,7 +2,8 @@
 
 import { useActionState, useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus } from "lucide-react";
+import Link from "next/link";
+import { Plus, Trash2 } from "lucide-react";
 import {
   createRepoAction,
   deleteRepoAction,
@@ -96,7 +97,7 @@ function DeleteRepoForm({
       <div className="flex flex-col gap-3">
         <p className="text-xs leading-relaxed">
           Isso apaga <b className="text-[#f27d7d]">{repo.name}</b> e tudo dentro dele ({repo.files}{" "}
-          {repo.files === 1 ? "arquivo" : "arquivos"}). Você poderá desfazer por alguns segundos.
+          {repo.files === 1 ? "arquivo" : "arquivos"}). Dá para desfazer logo em seguida ou recuperar depois pela Lixeira.
         </p>
         <label className="flex flex-col gap-1 text-xs text-[#8b949e]">
           Digite o nome para confirmar
@@ -173,13 +174,21 @@ export function NotasHome({ repos }: { repos: Repo[] }) {
           >
             Apagar
           </button>
+          <Link href="/notas/lixeira" className={`${darkBtnGhost} inline-flex items-center gap-1.5`}>
+            <Trash2 size={13} /> Lixeira
+          </Link>
           <button type="button" className={darkBtn} onClick={() => setDialog({ kind: "new" })}>
             + Novo
           </button>
         </div>
-        <button type="button" className={`${darkBtn} ml-auto md:hidden`} onClick={() => setDialog({ kind: "new" })}>
-          + Novo
-        </button>
+        <div className="ml-auto flex gap-1.5 md:hidden">
+          <Link href="/notas/lixeira" aria-label="Lixeira" className={`${darkBtnGhost} inline-flex items-center`}>
+            <Trash2 size={16} />
+          </Link>
+          <button type="button" className={darkBtn} onClick={() => setDialog({ kind: "new" })}>
+            + Novo
+          </button>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4" onClick={() => setSelected(null)}>

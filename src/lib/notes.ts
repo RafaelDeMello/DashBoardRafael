@@ -140,11 +140,17 @@ export async function deleteRepo(userId: string, repoId: string): Promise<Result
 
 export async function restoreRepo(userId: string, repoId: string): Promise<Result> {
   const [repo] = await db
-    .select({ name: noteRepos.name })
+    .select({ name: noteRepos.name, deletedAt: noteRepos.deletedAt })
     .from(noteRepos)
     .where(and(eq(noteRepos.id, repoId), eq(noteRepos.userId, userId)))
     .limit(1);
   if (!repo) return fail("not_found");
+  if (!repo.deletedAt) return ok(undefined);
+  const [{ total }] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(noteRepos)
+    .where(and(eq(noteRepos.userId, userId), isNull(noteRepos.deletedAt)));
+  if (total >= MAX_REPOS) return fail("limit");
   // Se já existe outro repositório com o mesmo nome, volta com " (restaurado)"
   for (let i = 0; i < 5; i++) {
     const name = i === 0 ? repo.name : `${repo.name} (restaurado${i > 1 ? ` ${i}` : ""})`.slice(0, 100);
@@ -367,6 +373,22 @@ export async function restoreNode(userId: string, nodeId: string): Promise<Resul
 
   const stamp = node.deletedAt;
   const members = (await subtree(db, userId, nodeId, false)).filter((r) => r.id !== nodeId);
+  // Não deixa passar do limite de itens do repositório (só voltam os apagados no mesmo instante)
+  const [{ returning }] = await db
+    .select({ returning: sql<number>`count(*)::int` })
+    .from(noteNodes)
+    .where(
+      and(
+        eq(noteNodes.userId, userId),
+        inArray(noteNodes.id, [nodeId, ...members.map((m) => m.id)]),
+        eq(noteNodes.deletedAt, stamp),
+      ),
+    );
+  const [{ total }] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(noteNodes)
+    .where(and(eq(noteNodes.repoId, node.repoId), eq(noteNodes.userId, userId), isNull(noteNodes.deletedAt)));
+  if (total + returning > MAX_NODES_PER_REPO) return fail("limit");
   for (let i = 0; i < 5; i++) {
     const name = i === 0 ? node.name : withSuffix(node.name, ` (restaurado${i > 1 ? ` ${i}` : ""})`);
     try {
@@ -390,6 +412,133 @@ export async function restoreNode(userId: string, nodeId: string): Promise<Resul
     }
   }
   return fail("exists");
+}
+
+// ---------- Lixeira ----------
+
+export type TrashRepo = { id: string; name: string; files: number; deletedAt: Date };
+export type TrashNode = {
+  id: string;
+  kind: "folder" | "file";
+  name: string;
+  icon: string | null;
+  repoId: string;
+  repoName: string;
+  /** Pastas até onde o item estava (nomes). */
+  path: string[];
+  /** Arquivos que foram apagados junto (dentro da pasta). */
+  files: number;
+  deletedAt: Date;
+};
+
+const TRASH_MAX_ROWS = 5000;
+
+/**
+ * O que foi apagado e ainda pode voltar. Repositórios apagados aparecem inteiros (o que está
+ * dentro deles não aparece à parte). Dos repositórios ativos, aparece só a "raiz" de cada exclusão:
+ * apagar uma pasta marca tudo dentro com o MESMO instante, então os itens de dentro vêm agrupados nela.
+ */
+export async function listTrash(userId: string): Promise<{ repos: TrashRepo[]; nodes: TrashNode[] }> {
+  const deletedRepos = await db
+    .select({ id: noteRepos.id, name: noteRepos.name, deletedAt: noteRepos.deletedAt })
+    .from(noteRepos)
+    .where(and(eq(noteRepos.userId, userId), sql`${noteRepos.deletedAt} is not null`))
+    .orderBy(sql`${noteRepos.deletedAt} desc`);
+
+  const repoFiles = deletedRepos.length
+    ? await db
+        .select({ repoId: noteNodes.repoId, n: sql<number>`count(*)::int` })
+        .from(noteNodes)
+        .where(
+          and(
+            eq(noteNodes.userId, userId),
+            eq(noteNodes.kind, "file"),
+            isNull(noteNodes.deletedAt),
+            inArray(noteNodes.repoId, deletedRepos.map((r) => r.id)),
+          ),
+        )
+        .groupBy(noteNodes.repoId)
+    : [];
+
+  const rows = await db
+    .select({
+      id: noteNodes.id,
+      parentId: noteNodes.parentId,
+      kind: noteNodes.kind,
+      name: noteNodes.name,
+      icon: noteNodes.icon,
+      repoId: noteNodes.repoId,
+      repoName: noteRepos.name,
+      deletedAt: noteNodes.deletedAt,
+    })
+    .from(noteNodes)
+    .innerJoin(noteRepos, eq(noteRepos.id, noteNodes.repoId))
+    .where(
+      and(
+        eq(noteNodes.userId, userId),
+        eq(noteRepos.userId, userId),
+        isNull(noteRepos.deletedAt),
+        sql`${noteNodes.deletedAt} is not null`,
+      ),
+    )
+    .orderBy(sql`${noteNodes.deletedAt} desc`)
+    .limit(TRASH_MAX_ROWS);
+
+  const stampOf = new Map(rows.map((r) => [r.id, r.deletedAt!.getTime()]));
+  const roots = rows.filter((r) => !r.parentId || stampOf.get(r.parentId) !== r.deletedAt!.getTime());
+  const filesByStamp = new Map<number, number>();
+  for (const r of rows) {
+    if (r.kind !== "file") continue;
+    const t = r.deletedAt!.getTime();
+    filesByStamp.set(t, (filesByStamp.get(t) ?? 0) + 1);
+  }
+  const pathOf = await folderPaths(userId, roots.map((r) => r.parentId));
+
+  return {
+    repos: deletedRepos.map((r) => ({
+      id: r.id,
+      name: r.name,
+      files: repoFiles.find((c) => c.repoId === r.id)?.n ?? 0,
+      deletedAt: r.deletedAt!,
+    })),
+    nodes: roots.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      name: r.name,
+      icon: r.icon,
+      repoId: r.repoId,
+      repoName: r.repoName,
+      path: pathOf(r.parentId),
+      files: r.kind === "file" ? 1 : (filesByStamp.get(r.deletedAt!.getTime()) ?? 0),
+      deletedAt: r.deletedAt!,
+    })),
+  };
+}
+
+/** Caminho (nomes das pastas) até cada pasta pedida. Sobe de nível em nível, no máximo MAX_DEPTH vezes. */
+async function folderPaths(userId: string, parentIds: (string | null)[]) {
+  const names = new Map<string, { parentId: string | null; name: string }>();
+  let pending = [...new Set(parentIds.filter((p): p is string => !!p))];
+  for (let i = 0; i < MAX_DEPTH && pending.length; i++) {
+    const folders = await db
+      .select({ id: noteNodes.id, parentId: noteNodes.parentId, name: noteNodes.name })
+      .from(noteNodes)
+      .where(and(eq(noteNodes.userId, userId), inArray(noteNodes.id, pending)));
+    pending = [];
+    for (const f of folders) {
+      names.set(f.id, { parentId: f.parentId, name: f.name });
+      if (f.parentId && !names.has(f.parentId)) pending.push(f.parentId);
+    }
+  }
+  return (parentId: string | null) => {
+    const out: string[] = [];
+    let cur = parentId;
+    while (cur && names.has(cur)) {
+      out.unshift(names.get(cur)!.name);
+      cur = names.get(cur)!.parentId;
+    }
+    return out;
+  };
 }
 
 // ---------- Arquivos ----------
@@ -481,29 +630,8 @@ export async function searchNotes(
   const truncated = rows.length > MAX_FILES;
   const kept = rows.slice(0, MAX_FILES);
 
-  // Caminho das pastas até cada arquivo (sobe de nível em nível, no máximo 8 vezes)
-  const names = new Map<string, { parentId: string | null; name: string }>();
-  let pending = [...new Set(kept.map((r) => r.parentId).filter((p): p is string => !!p))];
-  for (let i = 0; i < MAX_DEPTH && pending.length; i++) {
-    const folders = await db
-      .select({ id: noteNodes.id, parentId: noteNodes.parentId, name: noteNodes.name })
-      .from(noteNodes)
-      .where(and(eq(noteNodes.userId, userId), inArray(noteNodes.id, pending)));
-    pending = [];
-    for (const f of folders) {
-      names.set(f.id, { parentId: f.parentId, name: f.name });
-      if (f.parentId && !names.has(f.parentId)) pending.push(f.parentId);
-    }
-  }
-  const pathOf = (parentId: string | null) => {
-    const out: string[] = [];
-    let cur = parentId;
-    while (cur && names.has(cur)) {
-      out.unshift(names.get(cur)!.name);
-      cur = names.get(cur)!.parentId;
-    }
-    return out;
-  };
+  // Caminho das pastas até cada arquivo
+  const pathOf = await folderPaths(userId, kept.map((r) => r.parentId));
 
   const results: SearchResult[] = [];
   for (const r of kept) {

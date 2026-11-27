@@ -1,6 +1,6 @@
 # O que falta fazer
 
-Lista viva do que ficou combinado e ainda não foi feito. Atualizada em 2026-11-18.
+Lista viva do que ficou combinado e ainda não foi feito. Atualizada em 2026-11-27.
 
 ## Notas — etapa 2 (a etapa 1 está pronta e commitada)
 
@@ -20,8 +20,9 @@ Ordem sugerida:
 
 Em ordem de importância:
 
-1. **Lixeira.** O "Desfazer" dura 8 segundos; depois disso o item apagado continua no banco, mas não há tela para ver e recuperar o que foi
-   apagado (apagar uma pasta leva tudo que está dentro). `restoreNode` e `restoreRepo` já existem; falta listar os apagados e restaurar.
+1. ~~**Lixeira.**~~ **feita** (`/notas/lixeira`, botão "Lixeira" na raiz de Notas: repositórios apagados inteiros e, nos repositórios ativos,
+   cada pasta ou arquivo apagado com o caminho de onde saiu e quantos arquivos foram junto; "Restaurar" respeita os limites de itens).
+   Fica para depois: "Apagar de vez" e esvaziar a lixeira (ver "Limpeza futura"), e um atalho para a Lixeira de dentro do repositório.
 2. **Aviso de conflito ao salvar.** Hoje o salvamento é "o último ganha": a mesma nota aberta em dois lugares (computador e celular, ou duas abas)
    sobrescreve em silêncio. Falta uma checagem de versão (por exemplo, comparar `updated_at`) e um aviso "esta nota mudou em outro lugar".
 3. **Duplicar** arquivo e pasta (estava nos mockups: Renomear, Mover para, Duplicar, Apagar; só Duplicar não foi feito).
